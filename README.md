@@ -36,7 +36,7 @@ Modul **LSPosed (Modern Xposed API 102)** untuk menghadirkan **25 gaya *status b
 
 ## Cara Pasang
 
-1. Unduh **`app-release.apk`** terbaru dari tab **Releases** di repositori ini.
+1. Unduh **`ClockChip-HyperOS`** terbaru dari tab **Releases** di repositori ini.
 2. Instal APK, lalu buka **LSPosed Manager → Modul → ClockChip**.
 3. Aktifkan modul dan pastikan scope **`System UI` (`com.android.systemui`)** tercentang.
 4. *Reboot* perangkat (atau *restart* System UI).
