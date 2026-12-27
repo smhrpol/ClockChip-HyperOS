@@ -1,0 +1,31 @@
+# Build outputs & cache
+*.iml
+.gradle/
+.kotlin/
+build/
+app/build/
+app/release/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Konfigurasi lokal & IDE
+local.properties
+.idea/
+*.iws
+
+# Catatan belajar pribadi
+docs/CATATAN_BELAJAR_CLOCKCHIP.md
+
+# File tanda tangan aplikasi & build APK/AAB
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+*.apk
+*.aab
+
+# File sementara & OS
+*.log
+.DS_Store
+Thumbs.db

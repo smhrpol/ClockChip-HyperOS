@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">ClockChip</string>
+    <string name="xposed_desc">25 Status Bar Clock Chips + Adaptive Border untuk HyperOS</string>
+</resources>
