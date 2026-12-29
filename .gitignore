@@ -29,3 +29,10 @@ signing.properties
 *.log
 .DS_Store
 Thumbs.db
+
+# Panduan & rancangan pribadi
+AGENTS.md
+docs/desain/
+DESAIN-UI.md
+desain-clockchip.html
+contoh-ikon-statusbar.png

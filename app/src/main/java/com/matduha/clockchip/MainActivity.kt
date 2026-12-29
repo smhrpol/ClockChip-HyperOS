@@ -1,371 +1,232 @@
+/**
+ * Layar utama ClockChip dengan susunan desain baru:
+ * 1. Header atas: judul "ClockChip", status LSPosed, dan pratinjau status bar gabungan
+ *    (chip Jam di kiri; ikon Wi-Fi, Sinyal, Baterai di kanan + sakelar latar putih).
+ * 2. Daftar pilihan gaya sesuai tab aktif (dibangun oleh [StyleOptionListBuilder]).
+ * 3. Navigasi tab bawah: Jam, Baterai, Wi-Fi, dan Sinyal.
+ */
 package com.matduha.clockchip
 
-import android.content.Context
-import android.content.SharedPreferences
-import android.graphics.Color
+import android.annotation.SuppressLint
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.util.TypedValue
-import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
-import com.matduha.clockchip.style.ClockStylePreview
-import io.github.libxposed.service.XposedService
-import io.github.libxposed.service.XposedServiceHelper
-import java.lang.ref.WeakReference
+import androidx.core.view.WindowInsetsCompat
+import com.matduha.clockchip.logic.HomeUiState
+import com.matduha.clockchip.logic.LsposedConnectionState
+import com.matduha.clockchip.logic.PrefsRepository
+import com.matduha.clockchip.ui.AppColors
+import com.matduha.clockchip.ui.BottomTabBarView
+import com.matduha.clockchip.ui.StatusBarPreviewCard
+import com.matduha.clockchip.ui.StyleOptionListBuilder
 
+@SuppressLint("SetTextI18n")
 class MainActivity : AppCompatActivity() {
 
-    companion object {
-        private val serviceLock = Any()
-        private var activityRef: WeakReference<MainActivity>? = null
-        private var cachedService: XposedService? = null
-        private var listenerRegistered: Boolean = false
-
-        private val staticServiceListener = object : XposedServiceHelper.OnServiceListener {
-            override fun onServiceBind(service: XposedService) {
-                val activity: MainActivity?
-                synchronized(serviceLock) {
-                    cachedService = service
-                    activity = activityRef?.get()
-                }
-                activity?.handleServiceBound(service)
-            }
-
-            override fun onServiceDied(service: XposedService) {
-                val activity: MainActivity?
-                synchronized(serviceLock) {
-                    if (cachedService === service) {
-                        cachedService = null
-                    }
-                    activity = activityRef?.get()
-                }
-                activity?.handleServiceDied()
-            }
-        }
-
-        private fun attachActivity(activity: MainActivity) {
-            val existingService: XposedService?
-            val shouldRegister: Boolean
-            synchronized(serviceLock) {
-                activityRef = WeakReference(activity)
-                existingService = cachedService
-                shouldRegister = !listenerRegistered
-                if (shouldRegister) {
-                    listenerRegistered = true
-                }
-            }
-
-            if (shouldRegister) {
-                XposedServiceHelper.registerListener(staticServiceListener)
-            } else if (existingService != null) {
-                activity.handleServiceBound(existingService)
-            }
-        }
-    }
-
-    private lateinit var prefs: SharedPreferences
-    private var lsposedActive: Boolean = false
-    private var remotePrefsUnsupported: Boolean = false
-    private var isBindingPrefs: Boolean = false
-    private var selectedStyle: Int = 3
-    private var adaptiveBorder: Boolean = true
-    private var previewLightBg: Boolean = false
+    private lateinit var prefsRepository: PrefsRepository
+    private val uiState = HomeUiState()
 
     private lateinit var statusLabel: TextView
-    private lateinit var adaptiveSwitch: Switch
+    private lateinit var previewCard: StatusBarPreviewCard
+    private lateinit var contentScroll: ScrollView
     private lateinit var listContainer: LinearLayout
-
-    private fun handleServiceBound(service: XposedService) {
-        runOnUiThread {
-            if (isFinishing || isDestroyed) return@runOnUiThread
-            isBindingPrefs = true
-            try {
-                val supportsRemote =
-                    (service.frameworkProperties and XposedService.PROP_CAP_REMOTE) != 0L
-                if (!supportsRemote) {
-                    lsposedActive = false
-                    remotePrefsUnsupported = true
-                    updateStatusText()
-                    return@runOnUiThread
-                }
-
-                prefs = service.getRemotePreferences(MainHook.PREF_NAME)
-                lsposedActive = true
-                remotePrefsUnsupported = false
-                selectedStyle = prefs.getInt(MainHook.KEY_STYLE, 3)
-                adaptiveBorder = prefs.getBoolean(MainHook.KEY_ADAPTIVE_BORDER, true)
-                adaptiveSwitch.isChecked = adaptiveBorder
-                updateStatusText()
-                rebuildStyleList()
-            } catch (_: Throwable) {
-                lsposedActive = false
-                remotePrefsUnsupported = false
-                updateStatusText()
-            } finally {
-                isBindingPrefs = false
-            }
-        }
-    }
-
-    private fun handleServiceDied() {
-        runOnUiThread {
-            if (isFinishing || isDestroyed) return@runOnUiThread
-            lsposedActive = false
-            remotePrefsUnsupported = false
-            prefs = getSharedPreferences(MainHook.PREF_NAME, Context.MODE_PRIVATE)
-            updateStatusText()
-        }
-    }
+    private lateinit var bottomTabBar: BottomTabBarView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Fallback awal sambil menunggu binding asinkron dari LSPosed Manager
-        prefs = getSharedPreferences(MainHook.PREF_NAME, Context.MODE_PRIVATE)
-        selectedStyle = prefs.getInt(MainHook.KEY_STYLE, 3)
-        adaptiveBorder = prefs.getBoolean(MainHook.KEY_ADAPTIVE_BORDER, true)
-
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#FF101218"))
-            isFillViewport = true
-            fitsSystemWindows = true
+        // Muat nilai awal preferensi Jam sebelum koneksi asinkron LSPosed selesai
+        prefsRepository = PrefsRepository(this) { connectionState, savedPrefs ->
+            uiState.clockStyleId = savedPrefs.styleId
+            uiState.adaptiveBorder = savedPrefs.adaptiveBorder
+            updateLsposedStatusText(connectionState)
+            refreshPreviewAndList()
         }
+        val initialPrefs = prefsRepository.readCurrentClockPrefs()
+        uiState.clockStyleId = initialPrefs.styleId
+        uiState.adaptiveBorder = initialPrefs.adaptiveBorder
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val p = dp(16f)
-            setPadding(p, dp(16f), p, dp(28f))
-        }
+        configureSystemBars()
+        setContentView(buildRootLayout())
 
-        root.addView(TextView(this).apply {
-            text = "ClockChip HyperOS"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-        })
+        updateLsposedStatusText(prefsRepository.connectionState)
+        refreshPreviewAndList()
+        prefsRepository.attach()
+    }
 
-        statusLabel = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setPadding(0, dp(4f), 0, dp(14f))
-        }
-        root.addView(statusLabel)
-        updateStatusText()
+    override fun onDestroy() {
+        prefsRepository.detach()
+        super.onDestroy()
+    }
 
-        val controlsCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg(selected = false)
-            setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
-        }
-
-        adaptiveSwitch = Switch(this).apply {
-            text = "Border Adaptif (gelap di wallpaper putih)"
-            setTextColor(Color.WHITE)
-            isChecked = adaptiveBorder
-            setOnCheckedChangeListener { _, isChecked ->
-                if (isBindingPrefs) return@setOnCheckedChangeListener
-                adaptiveBorder = isChecked
-                savePrefs()
-                rebuildStyleList()
-            }
-        }
-
-        val previewBgSwitch = Switch(this).apply {
-            text = "Pratinjau di Latar Putih"
-            setTextColor(Color.parseColor("#FFC5CBD8"))
-            isChecked = previewLightBg
-            setPadding(0, dp(8f), 0, 0)
-            setOnCheckedChangeListener { _, isChecked ->
-                previewLightBg = isChecked
-                rebuildStyleList()
-            }
-        }
-
-        controlsCard.addView(adaptiveSwitch)
-        controlsCard.addView(previewBgSwitch)
-        root.addView(
-            controlsCard,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14f) }
-        )
-
-        listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        root.addView(listContainer)
-
-        scroll.addView(root)
-
-        window.decorView.setBackgroundColor(Color.parseColor("#FF101218"))
+    private fun configureSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.decorView.setBackgroundColor(AppColors.BG_SCREEN)
         @Suppress("DEPRECATION")
-        window.statusBarColor = Color.parseColor("#FF101218")
+        window.statusBarColor = AppColors.BG_SCREEN
         @Suppress("DEPRECATION")
-        window.navigationBarColor = Color.parseColor("#FF101218")
+        window.navigationBarColor = AppColors.BG_CARD
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
-
-        setContentView(scroll)
-        rebuildStyleList()
-
-        attachActivity(this)
     }
 
-    override fun onDestroy() {
-        synchronized(serviceLock) {
-            if (activityRef?.get() === this) {
-                activityRef = null
+    private fun buildRootLayout(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(AppColors.BG_SCREEN)
+        }
+
+        // 1. Header tetap di bagian atas (menerima WindowInsets sisi top saja)
+        val basePadH = dp(20f)
+        val basePadTop = dp(16f)
+        val basePadBottom = dp(8f)
+        val headerContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(basePadH, basePadTop, basePadH, basePadBottom)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(headerContainer) { view, insets ->
+            val topInset = insets.getInsets(WindowInsetsCompat.Type.systemBars()).top
+            view.setPadding(basePadH, basePadTop + topInset, basePadH, basePadBottom)
+            // Jangan mengembalikan CONSUMED agar BottomTabBarView di bawah tetap menerima insets
+            insets
+        }
+
+        headerContainer.addView(
+            TextView(this).apply {
+                text = "ClockChip"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(AppColors.TEXT_PRIMARY)
+            }
+        )
+
+        statusLabel = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(2f), 0, dp(12f))
+        }
+        headerContainer.addView(statusLabel)
+
+        previewCard = StatusBarPreviewCard(this) { isLightBg ->
+            uiState.previewLightBg = isLightBg
+            refreshPreviewAndList()
+        }
+        headerContainer.addView(previewCard)
+
+        root.addView(
+            headerContainer,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        // 2. Daftar gaya yang dapat digulung di bagian tengah
+        contentScroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+        }
+        listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(6f), dp(20f), dp(20f))
+        }
+        contentScroll.addView(listContainer)
+        root.addView(
+            contentScroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
+        // 3. Navigasi tab bawah (Jam, Baterai, Wi-Fi, Sinyal)
+        bottomTabBar = BottomTabBarView(this) { selectedTab ->
+            if (uiState.activeTab == selectedTab) return@BottomTabBarView
+            uiState.activeTab = selectedTab
+            bottomTabBar.setActiveTab(selectedTab)
+            rebuildActiveTabList()
+            contentScroll.post { contentScroll.scrollTo(0, 0) }
+        }
+        root.addView(
+            bottomTabBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        return root
+    }
+
+    private fun refreshPreviewAndList() {
+        previewCard.render(uiState)
+        bottomTabBar.setActiveTab(uiState.activeTab)
+        rebuildActiveTabList()
+    }
+
+    private fun rebuildActiveTabList() {
+        StyleOptionListBuilder.populateActiveTab(
+            context = this,
+            container = listContainer,
+            uiState = uiState,
+            onAdaptiveBorderChanged = { isChecked ->
+                uiState.adaptiveBorder = isChecked
+                prefsRepository.saveClockPrefs(uiState.clockStyleId, uiState.adaptiveBorder)
+                refreshPreviewAndList()
+            },
+            onClockStyleSelected = { style ->
+                uiState.clockStyleId = style.id
+                prefsRepository.saveClockPrefs(uiState.clockStyleId, uiState.adaptiveBorder)
+                refreshPreviewAndList()
+                showClockSavedToast(style.title)
+            },
+            onStatusIconStyleSelected = { tab, style ->
+                uiState.updateSelectedStyle(tab, style.id)
+                refreshPreviewAndList()
+                Toast.makeText(
+                    this,
+                    "${tab.label}: ${style.title} (pratinjau UI)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        )
+    }
+
+    private fun updateLsposedStatusText(state: LsposedConnectionState) {
+        when (state) {
+            LsposedConnectionState.REMOTE_PREFS_UNSUPPORTED -> {
+                statusLabel.text = "LSPosed: Terhubung, namun Remote Preferences tidak didukung"
+                statusLabel.setTextColor(AppColors.STATUS_ERROR)
+            }
+            LsposedConnectionState.CONNECTED_ACTIVE -> {
+                statusLabel.text = "LSPosed: Aktif — ketuk gaya Jam untuk langsung menerapkan"
+                statusLabel.setTextColor(AppColors.ACCENT_MINT)
+            }
+            LsposedConnectionState.DISCONNECTED -> {
+                statusLabel.text = "LSPosed: Belum terhubung (aktifkan modul + centang System UI)"
+                statusLabel.setTextColor(AppColors.STATUS_WARNING)
             }
         }
-        super.onDestroy()
     }
 
-    private fun updateStatusText() {
-        when {
-            remotePrefsUnsupported -> {
-                statusLabel.text =
-                    "Status LSPosed: Terhubung, tetapi Remote Preferences tidak didukung oleh framework ini"
-                statusLabel.setTextColor(Color.parseColor("#FFFF8A65"))
-            }
-            lsposedActive -> {
-                statusLabel.text =
-                    "Status LSPosed: Aktif (Modern API) — ketuk style untuk menerapkan"
-                statusLabel.setTextColor(Color.parseColor("#FF66E3A4"))
-            }
-            else -> {
-                statusLabel.text =
-                    "Status LSPosed: Belum terhubung (aktifkan modul + centang System UI lalu reboot)"
-                statusLabel.setTextColor(Color.parseColor("#FFFFB74D"))
-            }
+    private fun showClockSavedToast(styleTitle: String) {
+        val msg = when (prefsRepository.connectionState) {
+            LsposedConnectionState.REMOTE_PREFS_UNSUPPORTED ->
+                "$styleTitle tersimpan lokal (Remote Preferences tidak didukung)"
+            LsposedConnectionState.CONNECTED_ACTIVE ->
+                "$styleTitle diterapkan"
+            LsposedConnectionState.DISCONNECTED ->
+                "$styleTitle tersimpan (LSPosed belum aktif)"
         }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
-
-    private fun rebuildStyleList() {
-        listContainer.removeAllViews()
-
-        for (style in ClockStyleFactory.ALL_STYLES) {
-            val isSelected = style.id == selectedStyle
-
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = cardBg(isSelected)
-                setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
-                setOnClickListener {
-                    selectedStyle = style.id
-                    savePrefs()
-                    rebuildStyleList()
-                    val msg = when {
-                        remotePrefsUnsupported -> "${style.title} tersimpan lokal (Remote Preferences tidak didukung)"
-                        lsposedActive -> "${style.title} diterapkan"
-                        else -> "${style.title} tersimpan (LSPosed belum aktif)"
-                    }
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
-                }
-            }
-
-            val titleRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            titleRow.addView(
-                TextView(this).apply {
-                    text = style.title
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.WHITE)
-                },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            )
-            if (isSelected) {
-                titleRow.addView(TextView(this).apply {
-                    text = "AKTIF"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.parseColor("#FF66E3A4"))
-                })
-            }
-
-            card.addView(titleRow)
-            card.addView(TextView(this).apply {
-                text = style.desc
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTextColor(Color.parseColor("#FF9BA3B5"))
-                setPadding(0, dp(2f), 0, dp(8f))
-            })
-
-            val previewStrip = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    setColor(
-                        if (previewLightBg) Color.parseColor("#FFF4F5F7")
-                        else Color.parseColor("#FF0A2E3D")
-                    )
-                    cornerRadius = dp(8f).toFloat()
-                }
-                setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
-            }
-
-            previewStrip.addView(
-                ClockStylePreview.buildPreviewView(
-                    context = this,
-                    styleId = style.id,
-                    isLightBg = previewLightBg,
-                    adaptiveBorder = adaptiveBorder
-                )
-            )
-
-            previewStrip.addView(
-                TextView(this).apply {
-                    text = "  Wi-Fi  50%"
-                    gravity = Gravity.END
-                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f)
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(if (previewLightBg) Color.parseColor("#FF222222") else Color.WHITE)
-                },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            )
-
-            card.addView(previewStrip)
-
-            listContainer.addView(
-                card,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10f) }
-            )
-        }
-    }
-
-    private fun savePrefs() {
-        prefs.edit()
-            .putInt(MainHook.KEY_STYLE, selectedStyle)
-            .putBoolean(MainHook.KEY_ADAPTIVE_BORDER, adaptiveBorder)
-            .apply()
-    }
-
-    private fun cardBg(selected: Boolean): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(Color.parseColor("#FF1B1F2A"))
-            cornerRadius = dp(12f).toFloat()
-            setStroke(
-                dp(if (selected) 1.5f else 1f),
-                if (selected) Color.parseColor("#FF66E3A4") else Color.parseColor("#FF2B3142")
-            )
-        }
 
     private fun dp(value: Float): Int = ClockStyleFactory.dpInt(this, value)
 }
