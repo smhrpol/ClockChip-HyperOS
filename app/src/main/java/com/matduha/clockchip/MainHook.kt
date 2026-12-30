@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.matduha.clockchip.hook.BatteryHookController
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
@@ -21,6 +22,7 @@ class MainHook : XposedModule() {
         const val PREF_NAME = "clock_chip_prefs"
         const val KEY_STYLE = "style_id"
         const val KEY_ADAPTIVE_BORDER = "adaptive_border"
+        const val KEY_BATTERY_STYLE = "battery_style_id"
 
         private const val TAG = "ClockChip"
         private const val SYSTEMUI_PKG = "com.android.systemui"
@@ -40,6 +42,11 @@ class MainHook : XposedModule() {
     )
 
     private var miuiClockClass: Class<*>? = null
+    private val batteryHookController = BatteryHookController(
+        module = this,
+        logTag = TAG,
+        systemUiPkg = SYSTEMUI_PKG
+    )
 
     private var remotePrefs: SharedPreferences? = null
     private var currentStyle: Int = 3
@@ -54,17 +61,23 @@ class MainHook : XposedModule() {
 
     // Simpan sebagai properti agar tidak ter-GC oleh WeakHashMap SharedPreferences
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-        if (key != null && key != KEY_STYLE && key != KEY_ADAPTIVE_BORDER) return@OnSharedPreferenceChangeListener
-        currentStyle = prefs.getInt(KEY_STYLE, 3)
-        adaptiveBorder = prefs.getBoolean(KEY_ADAPTIVE_BORDER, true)
+        if (key == null || key == KEY_STYLE || key == KEY_ADAPTIVE_BORDER) {
+            currentStyle = prefs.getInt(KEY_STYLE, 3)
+            adaptiveBorder = prefs.getBoolean(KEY_ADAPTIVE_BORDER, true)
 
-        val clock = clockRef?.get() ?: return@OnSharedPreferenceChangeListener
-        clock.post {
-            try {
-                applyStyleToClock(clock)
-            } catch (t: Throwable) {
-                log(Log.ERROR, TAG, "ClockChip live update error", t)
+            val clock = clockRef?.get()
+            clock?.post {
+                try {
+                    applyStyleToClock(clock)
+                } catch (t: Throwable) {
+                    log(Log.ERROR, TAG, "ClockChip live update error", t)
+                }
             }
+        }
+
+        if (key == null || key == KEY_BATTERY_STYLE) {
+            val newBatteryStyle = prefs.getInt(KEY_BATTERY_STYLE, 0)
+            batteryHookController.onBatteryStylePrefChanged(newBatteryStyle)
         }
     }
 
@@ -77,12 +90,14 @@ class MainHook : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage || param.packageName != SYSTEMUI_PKG) return
 
+        var initialBatteryStyle = 0
         try {
             if ((frameworkProperties and XposedInterface.PROP_CAP_REMOTE) != 0L) {
                 val prefs = getRemotePreferences(PREF_NAME)
                 remotePrefs = prefs
                 currentStyle = prefs.getInt(KEY_STYLE, 3)
                 adaptiveBorder = prefs.getBoolean(KEY_ADAPTIVE_BORDER, true)
+                initialBatteryStyle = prefs.getInt(KEY_BATTERY_STYLE, 0)
                 prefs.registerOnSharedPreferenceChangeListener(prefListener)
             } else {
                 log(Log.INFO, TAG, "Remote preferences tidak didukung oleh framework")
@@ -91,34 +106,42 @@ class MainHook : XposedModule() {
             log(Log.ERROR, TAG, "ClockChip remote pref fallback", t)
         }
 
+        // Siapkan kontroler baterai (tetap jalan meski seandainya MiuiClock tidak ditemukan di ROM tertentu)
+        try {
+            batteryHookController.onSystemUiReady(param.classLoader, initialBatteryStyle)
+        } catch (t: Throwable) {
+            log(Log.ERROR, TAG, "ClockChip battery controller init gagal", t)
+        }
+
         val clockClass = try {
             Class.forName(MIUI_CLOCK_CLASS, false, param.classLoader)
         } catch (_: ClassNotFoundException) {
             null
         }
-
         if (clockClass == null) {
             log(Log.INFO, TAG, "Class $MIUI_CLOCK_CLASS tidak ditemukan di ROM ini")
-            return
         }
         miuiClockClass = clockClass
 
-        // 1. Hook View.onAttachedToWindow()
+        // 1. Hook View.onAttachedToWindow() (dipakai bersama oleh MiuiClock dan observasi Baterai)
         try {
             val onAttach = View::class.java.getDeclaredMethod("onAttachedToWindow")
             hook(onAttach).intercept { chain ->
                 val result = chain.proceed()
                 try {
                     val view = chain.thisObject as? View
-                    val cls = miuiClockClass
-                    if (view != null && cls != null && cls.isInstance(view)) {
-                        view.post {
-                            try {
-                                handleClockAttached(view)
-                            } catch (t: Throwable) {
-                                log(Log.ERROR, TAG, "ClockChip attach error", t)
+                    if (view != null) {
+                        val cls = miuiClockClass
+                        if (cls != null && cls.isInstance(view)) {
+                            view.post {
+                                try {
+                                    handleClockAttached(view)
+                                } catch (t: Throwable) {
+                                    log(Log.ERROR, TAG, "ClockChip attach error", t)
+                                }
                             }
                         }
+                        batteryHookController.onViewAttached(view)
                     }
                 } catch (t: Throwable) {
                     log(Log.ERROR, TAG, "ClockChip onAttachedToWindow intercept error", t)
@@ -129,55 +152,61 @@ class MainHook : XposedModule() {
             log(Log.ERROR, TAG, "ClockChip hook onAttachedToWindow gagal", t)
         }
 
-        // 2. Hook TextView.setTextColor(int)
-        try {
-            val setTextColor = TextView::class.java.getDeclaredMethod(
-                "setTextColor",
-                Int::class.javaPrimitiveType
-            )
-            hook(setTextColor).intercept { chain ->
-                val result = chain.proceed()
-                try {
-                    if (isTargetClock(chain.thisObject)) {
-                        val color = chain.args.firstOrNull() as? Int
-                        if (color != null) {
-                            updateLightBgState(Color.luminance(color) < 0.5f)
-                        }
-                    }
-                } catch (t: Throwable) {
-                    log(Log.ERROR, TAG, "ClockChip setTextColor intercept error", t)
-                }
-                return@intercept result
-            }
-        } catch (t: Throwable) {
-            log(Log.ERROR, TAG, "ClockChip hook setTextColor gagal", t)
-        }
-
-        // 3. Hook semua overload MiuiClock.onDarkChanged(...) jika tersedia
-        try {
-            clockClass.declaredMethods
-                .filter { it.name == "onDarkChanged" }
-                .forEach { method ->
-                    hook(method).intercept { chain ->
-                        val result = chain.proceed()
-                        try {
-                            if (isTargetClock(chain.thisObject)) {
-                                val intensity = chain.args.firstOrNull { it is Float } as? Float
-                                if (intensity != null) {
-                                    updateLightBgState(intensity > 0.5f)
-                                }
+        // 2. Hook TextView.setTextColor(int) khusus MiuiClock
+        if (clockClass != null) {
+            try {
+                val setTextColor = TextView::class.java.getDeclaredMethod(
+                    "setTextColor",
+                    Int::class.javaPrimitiveType
+                )
+                hook(setTextColor).intercept { chain ->
+                    val result = chain.proceed()
+                    try {
+                        if (isTargetClock(chain.thisObject)) {
+                            val color = chain.args.firstOrNull() as? Int
+                            if (color != null) {
+                                updateLightBgState(Color.luminance(color) < 0.5f)
                             }
-                        } catch (t: Throwable) {
-                            log(Log.ERROR, TAG, "ClockChip onDarkChanged intercept error", t)
                         }
-                        return@intercept result
+                    } catch (t: Throwable) {
+                        log(Log.ERROR, TAG, "ClockChip setTextColor intercept error", t)
                     }
+                    return@intercept result
                 }
-        } catch (t: Throwable) {
-            log(Log.ERROR, TAG, "ClockChip hook onDarkChanged gagal", t)
+            } catch (t: Throwable) {
+                log(Log.ERROR, TAG, "ClockChip hook setTextColor gagal", t)
+            }
+
+            // 3. Hook semua overload MiuiClock.onDarkChanged(...) jika tersedia
+            try {
+                clockClass.declaredMethods
+                    .filter { it.name == "onDarkChanged" }
+                    .forEach { method ->
+                        hook(method).intercept { chain ->
+                            val result = chain.proceed()
+                            try {
+                                if (isTargetClock(chain.thisObject)) {
+                                    val intensity = chain.args.firstOrNull { it is Float } as? Float
+                                    if (intensity != null) {
+                                        updateLightBgState(intensity > 0.5f)
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                log(Log.ERROR, TAG, "ClockChip onDarkChanged intercept error", t)
+                            }
+                            return@intercept result
+                        }
+                    }
+            } catch (t: Throwable) {
+                log(Log.ERROR, TAG, "ClockChip hook onDarkChanged gagal", t)
+            }
         }
 
-        log(Log.INFO, TAG, "ClockChip API 102 aktif (style=$currentStyle, adaptive=$adaptiveBorder)")
+        log(
+            Log.INFO,
+            TAG,
+            "ClockChip API 102 aktif (clockStyle=$currentStyle, adaptive=$adaptiveBorder, batteryStyle=$initialBatteryStyle)"
+        )
     }
 
     private fun handleClockAttached(clock: View) {
@@ -209,6 +238,7 @@ class MainHook : XposedModule() {
         clockRef = WeakReference(clock)
         (clock as? TextView)?.let {
             isLightBg = Color.luminance(it.currentTextColor) < 0.5f
+            batteryHookController.onFallbackLightBgChanged(isLightBg)
         }
 
         reloadPrefs()
@@ -223,6 +253,7 @@ class MainHook : XposedModule() {
     private fun updateLightBgState(lightBg: Boolean) {
         if (isLightBg == lightBg) return
         isLightBg = lightBg
+        batteryHookController.onFallbackLightBgChanged(lightBg)
         val chip = chipViewRef?.get() ?: return
         val border = borderDrawableRef?.get() ?: return
         chip.post {

@@ -5,6 +5,8 @@
  */
 package com.matduha.clockchip.logic
 
+import com.matduha.clockchip.style.StatusIconCatalog
+
 /**
  * Daftar 4 tab navigasi bawah sesuai urutan desain layar utama.
  */
@@ -17,9 +19,9 @@ enum class HomeTab(val label: String) {
 
 /**
  * State tampilan layar utama.
- * - [clockStyleId] dan [adaptiveBorder] disinkronkan ke RemotePreferences LSPosed.
- * - [batteryStyleId], [wifiStyleId], dan [signalStyleId] pada Tahap 1 disimpan sebagai
- *   state UI sementara untuk pratinjau gabungan (mulai dari 0 = Default).
+ * - [clockStyleId], [adaptiveBorder], dan [batteryStyleId] disinkronkan ke RemotePreferences LSPosed.
+ * - [wifiStyleId] dan [signalStyleId] disimpan sebagai state pratinjau UI sementara.
+ * - [daviinciiiExpanded] mengatur status buka/lipat accordion "Daviinciii Baterai".
  */
 data class HomeUiState(
     var activeTab: HomeTab = HomeTab.JAM,
@@ -28,8 +30,22 @@ data class HomeUiState(
     var wifiStyleId: Int = 0,
     var signalStyleId: Int = 0,
     var adaptiveBorder: Boolean = true,
-    var previewLightBg: Boolean = false
+    var previewLightBg: Boolean = false,
+    var daviinciiiExpanded: Boolean = false,
+    var daviinciiiManualToggled: Boolean = false
 ) {
+    /**
+     * Menyinkronkan gaya baterai dari preferensi awal/LSPosed:
+     * otomatis membuka accordion Daviinciii saat pertama kali dimuat bila ID 101..112 sedang aktif,
+     * tanpa menimpa lipatan manual yang sudah dilakukan pengguna.
+     */
+    fun syncBatteryStyleFromPrefs(savedBatteryStyleId: Int) {
+        batteryStyleId = savedBatteryStyleId
+        if (!daviinciiiManualToggled && StatusIconCatalog.isDaviinciiiBatteryStyle(savedBatteryStyleId)) {
+            daviinciiiExpanded = true
+        }
+    }
+
     /**
      * Mengambil ID gaya yang sedang terpilih pada [tab] tertentu.
      */
@@ -46,7 +62,12 @@ data class HomeUiState(
     fun updateSelectedStyle(tab: HomeTab, styleId: Int) {
         when (tab) {
             HomeTab.JAM -> clockStyleId = styleId
-            HomeTab.BATERAI -> batteryStyleId = styleId
+            HomeTab.BATERAI -> {
+                batteryStyleId = styleId
+                if (StatusIconCatalog.isDaviinciiiBatteryStyle(styleId)) {
+                    daviinciiiExpanded = true
+                }
+            }
             HomeTab.WIFI -> wifiStyleId = styleId
             HomeTab.SINYAL -> signalStyleId = styleId
         }

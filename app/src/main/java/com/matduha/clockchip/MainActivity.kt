@@ -21,9 +21,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.matduha.clockchip.logic.HomeTab
 import com.matduha.clockchip.logic.HomeUiState
 import com.matduha.clockchip.logic.LsposedConnectionState
 import com.matduha.clockchip.logic.PrefsRepository
+import com.matduha.clockchip.style.StatusIconCatalog
 import com.matduha.clockchip.ui.AppColors
 import com.matduha.clockchip.ui.BottomTabBarView
 import com.matduha.clockchip.ui.StatusBarPreviewCard
@@ -44,16 +46,18 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Muat nilai awal preferensi Jam sebelum koneksi asinkron LSPosed selesai
+        // Muat nilai awal preferensi Jam & Baterai sebelum koneksi asinkron LSPosed selesai
         prefsRepository = PrefsRepository(this) { connectionState, savedPrefs ->
-            uiState.clockStyleId = savedPrefs.styleId
+            uiState.clockStyleId = savedPrefs.clockStyleId
             uiState.adaptiveBorder = savedPrefs.adaptiveBorder
+            uiState.syncBatteryStyleFromPrefs(savedPrefs.batteryStyleId)
             updateLsposedStatusText(connectionState)
             refreshPreviewAndList()
         }
-        val initialPrefs = prefsRepository.readCurrentClockPrefs()
-        uiState.clockStyleId = initialPrefs.styleId
+        val initialPrefs = prefsRepository.readCurrentPrefs()
+        uiState.clockStyleId = initialPrefs.clockStyleId
         uiState.adaptiveBorder = initialPrefs.adaptiveBorder
+        uiState.syncBatteryStyleFromPrefs(initialPrefs.batteryStyleId)
 
         configureSystemBars()
         setContentView(buildRootLayout())
@@ -185,16 +189,34 @@ class MainActivity : AppCompatActivity() {
                 uiState.clockStyleId = style.id
                 prefsRepository.saveClockPrefs(uiState.clockStyleId, uiState.adaptiveBorder)
                 refreshPreviewAndList()
-                showClockSavedToast(style.title)
+                showLiveStyleSavedToast(style.title)
+            },
+            onToggleDaviinciiiAccordion = {
+                val savedScrollY = contentScroll.scrollY
+                uiState.daviinciiiManualToggled = true
+                uiState.daviinciiiExpanded = !uiState.daviinciiiExpanded
+                rebuildActiveTabList()
+                contentScroll.post { contentScroll.scrollTo(0, savedScrollY) }
             },
             onStatusIconStyleSelected = { tab, style ->
                 uiState.updateSelectedStyle(tab, style.id)
-                refreshPreviewAndList()
-                Toast.makeText(
-                    this,
-                    "${tab.label}: ${style.title} (pratinjau UI)",
-                    Toast.LENGTH_SHORT
-                ).show()
+                if (tab == HomeTab.BATERAI) {
+                    prefsRepository.saveBatteryStylePref(style.id)
+                    refreshPreviewAndList()
+                    val toastLabel = if (StatusIconCatalog.isDaviinciiiBatteryStyle(style.id)) {
+                        "Daviinciii · ${style.title}"
+                    } else {
+                        "Baterai ${style.title}"
+                    }
+                    showLiveStyleSavedToast(toastLabel)
+                } else {
+                    refreshPreviewAndList()
+                    Toast.makeText(
+                        this,
+                        "${tab.label}: ${style.title} (pratinjau UI)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         )
     }
@@ -206,7 +228,7 @@ class MainActivity : AppCompatActivity() {
                 statusLabel.setTextColor(AppColors.STATUS_ERROR)
             }
             LsposedConnectionState.CONNECTED_ACTIVE -> {
-                statusLabel.text = "LSPosed: Aktif — ketuk gaya Jam untuk langsung menerapkan"
+                statusLabel.text = "LSPosed: Aktif — ketuk gaya Jam atau Baterai untuk menerapkan"
                 statusLabel.setTextColor(AppColors.ACCENT_MINT)
             }
             LsposedConnectionState.DISCONNECTED -> {
@@ -216,14 +238,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showClockSavedToast(styleTitle: String) {
+    private fun showLiveStyleSavedToast(styleLabel: String) {
         val msg = when (prefsRepository.connectionState) {
             LsposedConnectionState.REMOTE_PREFS_UNSUPPORTED ->
-                "$styleTitle tersimpan lokal (Remote Preferences tidak didukung)"
+                "$styleLabel tersimpan lokal (Remote Preferences tidak didukung)"
             LsposedConnectionState.CONNECTED_ACTIVE ->
-                "$styleTitle diterapkan"
+                "$styleLabel diterapkan"
             LsposedConnectionState.DISCONNECTED ->
-                "$styleTitle tersimpan (LSPosed belum aktif)"
+                "$styleLabel tersimpan (LSPosed belum aktif)"
         }
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }

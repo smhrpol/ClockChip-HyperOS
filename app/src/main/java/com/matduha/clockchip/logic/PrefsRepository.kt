@@ -26,16 +26,17 @@ enum class LsposedConnectionState {
 }
 
 /**
- * Data preferensi Jam yang tersimpan.
+ * Data preferensi aplikasi yang tersimpan (Jam + Baterai).
  */
-data class SavedClockPrefs(
-    val styleId: Int,
-    val adaptiveBorder: Boolean
+data class SavedAppPrefs(
+    val clockStyleId: Int,
+    val adaptiveBorder: Boolean,
+    val batteryStyleId: Int
 )
 
 class PrefsRepository(
     private val activity: Activity,
-    private val onStateSynced: (LsposedConnectionState, SavedClockPrefs) -> Unit
+    private val onStateSynced: (LsposedConnectionState, SavedAppPrefs) -> Unit
 ) {
 
     companion object {
@@ -74,21 +75,30 @@ class PrefsRepository(
         private set
 
     /**
-     * Membaca nilai awal dari SharedPreferences lokal sebelum layanan LSPosed selesai terhubung.
+     * Membaca nilai preferensi saat ini (Jam, Border Adaptif, dan Baterai).
      */
-    fun readCurrentClockPrefs(): SavedClockPrefs = SavedClockPrefs(
-        styleId = prefs.getInt(MainHook.KEY_STYLE, 3),
-        adaptiveBorder = prefs.getBoolean(MainHook.KEY_ADAPTIVE_BORDER, true)
+    fun readCurrentPrefs(): SavedAppPrefs = SavedAppPrefs(
+        clockStyleId = prefs.getInt(MainHook.KEY_STYLE, 3),
+        adaptiveBorder = prefs.getBoolean(MainHook.KEY_ADAPTIVE_BORDER, true),
+        batteryStyleId = prefs.getInt(MainHook.KEY_BATTERY_STYLE, 0)
     )
 
     /**
-     * Menyimpan pilihan gaya jam dan opsi border adaptif ke preferensi aktif
-     * (RemotePreferences bila LSPosed aktif, atau SharedPreferences lokal bila belum).
+     * Menyimpan pilihan gaya Jam dan opsi Border Adaptif ke preferensi aktif.
      */
     fun saveClockPrefs(styleId: Int, adaptiveBorder: Boolean) {
         prefs.edit()
             .putInt(MainHook.KEY_STYLE, styleId)
             .putBoolean(MainHook.KEY_ADAPTIVE_BORDER, adaptiveBorder)
+            .apply()
+    }
+
+    /**
+     * Menyimpan pilihan gaya Baterai ke preferensi aktif (`KEY_BATTERY_STYLE`).
+     */
+    fun saveBatteryStylePref(batteryStyleId: Int) {
+        prefs.edit()
+            .putInt(MainHook.KEY_BATTERY_STYLE, batteryStyleId)
             .apply()
     }
 
@@ -134,16 +144,16 @@ class PrefsRepository(
                     (service.frameworkProperties and XposedService.PROP_CAP_REMOTE) != 0L
                 if (!supportsRemote) {
                     connectionState = LsposedConnectionState.REMOTE_PREFS_UNSUPPORTED
-                    onStateSynced(connectionState, readCurrentClockPrefs())
+                    onStateSynced(connectionState, readCurrentPrefs())
                     return@runOnUiThread
                 }
 
                 prefs = service.getRemotePreferences(MainHook.PREF_NAME)
                 connectionState = LsposedConnectionState.CONNECTED_ACTIVE
-                onStateSynced(connectionState, readCurrentClockPrefs())
+                onStateSynced(connectionState, readCurrentPrefs())
             } catch (_: Throwable) {
                 connectionState = LsposedConnectionState.DISCONNECTED
-                onStateSynced(connectionState, readCurrentClockPrefs())
+                onStateSynced(connectionState, readCurrentPrefs())
             }
         }
     }
@@ -153,7 +163,7 @@ class PrefsRepository(
             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             connectionState = LsposedConnectionState.DISCONNECTED
             prefs = activity.getSharedPreferences(MainHook.PREF_NAME, Context.MODE_PRIVATE)
-            onStateSynced(connectionState, readCurrentClockPrefs())
+            onStateSynced(connectionState, readCurrentPrefs())
         }
     }
 }

@@ -38,10 +38,11 @@ object StyleOptionListBuilder {
         uiState: HomeUiState,
         onAdaptiveBorderChanged: (Boolean) -> Unit,
         onClockStyleSelected: (StyleInfo) -> Unit,
+        onToggleDaviinciiiAccordion: () -> Unit,
         onStatusIconStyleSelected: (HomeTab, StatusIconStyleInfo) -> Unit
     ) {
         container.removeAllViews()
-        when (uiState.activeTab) {
+        when (val tab = uiState.activeTab) {
             HomeTab.JAM -> populateClockTab(
                 context = context,
                 container = container,
@@ -49,30 +50,22 @@ object StyleOptionListBuilder {
                 onAdaptiveBorderChanged = onAdaptiveBorderChanged,
                 onClockStyleSelected = onClockStyleSelected
             )
-            HomeTab.BATERAI -> populateStatusIconTab(
-                context = context,
-                container = container,
-                tab = HomeTab.BATERAI,
-                iconType = StatusIconType.BATERAI,
-                uiState = uiState,
-                onStatusIconStyleSelected = onStatusIconStyleSelected
-            )
-            HomeTab.WIFI -> populateStatusIconTab(
-                context = context,
-                container = container,
-                tab = HomeTab.WIFI,
-                iconType = StatusIconType.WIFI,
-                uiState = uiState,
-                onStatusIconStyleSelected = onStatusIconStyleSelected
-            )
-            HomeTab.SINYAL -> populateStatusIconTab(
-                context = context,
-                container = container,
-                tab = HomeTab.SINYAL,
-                iconType = StatusIconType.SINYAL,
-                uiState = uiState,
-                onStatusIconStyleSelected = onStatusIconStyleSelected
-            )
+            HomeTab.BATERAI, HomeTab.WIFI, HomeTab.SINYAL -> {
+                val iconType = when (tab) {
+                    HomeTab.BATERAI -> StatusIconType.BATERAI
+                    HomeTab.WIFI -> StatusIconType.WIFI
+                    else -> StatusIconType.SINYAL
+                }
+                populateStatusIconTab(
+                    context = context,
+                    container = container,
+                    tab = tab,
+                    iconType = iconType,
+                    uiState = uiState,
+                    onToggleDaviinciiiAccordion = onToggleDaviinciiiAccordion,
+                    onStatusIconStyleSelected = onStatusIconStyleSelected
+                )
+            }
         }
     }
 
@@ -164,14 +157,20 @@ object StyleOptionListBuilder {
         tab: HomeTab,
         iconType: StatusIconType,
         uiState: HomeUiState,
+        onToggleDaviinciiiAccordion: () -> Unit,
         onStatusIconStyleSelected: (HomeTab, StatusIconStyleInfo) -> Unit
     ) {
-        // Keterangan bahwa tab Baterai/Wi-Fi/Sinyal masih berupa state UI pratinjau pada Tahap 1
+        // Tab Baterai sudah aktif di System UI pada Tahap 2; Wi-Fi & Sinyal masih pratinjau UI
+        val isLiveTab = tab == HomeTab.BATERAI
         val infoBanner = TextView(context).apply {
-            text = "Mode Pratinjau UI — pilihan ${tab.label} tampil di bar pratinjau atas " +
-                "(hook ke System UI menyusul di tahap berikutnya)."
+            text = if (isLiveTab) {
+                "Aktif di Status Bar — ketuk gaya Baterai untuk langsung menerapkan secara live."
+            } else {
+                "Mode Pratinjau UI — pilihan ${tab.label} tampil di bar pratinjau atas " +
+                    "(hook ke System UI menyusul di tahap berikutnya)."
+            }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(AppColors.ACCENT_BLUE)
+            setTextColor(if (isLiveTab) AppColors.ACCENT_MINT else AppColors.ACCENT_BLUE)
             background = AppColors.neutralCardBg(context, radiusDp = 14f)
             setPadding(dp(context, 14f), dp(context, 10f), dp(context, 14f), dp(context, 10f))
         }
@@ -184,72 +183,119 @@ object StyleOptionListBuilder {
         )
 
         val currentSelectedId = uiState.selectedStyleFor(tab)
-        val styles: List<StatusIconStyleInfo> = StatusIconCatalog.stylesFor(iconType)
+        for (style in StatusIconCatalog.stylesFor(iconType)) {
+            addStatusIconOptionCard(
+                context = context,
+                container = container,
+                tab = tab,
+                iconType = iconType,
+                style = style,
+                isSelected = (style.id == currentSelectedId),
+                isLightBg = uiState.previewLightBg,
+                previewLevel = 85,
+                onStatusIconStyleSelected = onStatusIconStyleSelected
+            )
 
-        for (style in styles) {
-            val isSelected = style.id == currentSelectedId
-            val card = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(context, 58f)
-                background = AppColors.styleOptionCardBg(context, isSelected)
-                setPadding(dp(context, 16f), dp(context, 12f), dp(context, 16f), dp(context, 12f))
-                setOnClickListener {
-                    onStatusIconStyleSelected(tab, style)
-                }
-            }
-
-            // Kotak pratinjau ikon kecil di sisi kiri kartu
-            val iconBadge = LinearLayout(context).apply {
-                gravity = Gravity.CENTER
-                background = AppColors.previewBarBg(
-                    context = context,
-                    isLightBg = uiState.previewLightBg,
-                    radiusDp = 10f
-                )
-                setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
-                addView(
-                    StatusIconPreviewView(
+            // Letakkan accordion "Daviinciii Baterai" tepat di bawah opsi Default (id=0)
+            if ((tab == HomeTab.BATERAI) && (style.id == StatusIconCatalog.STYLE_DEFAULT)) {
+                container.addView(
+                    DaviinciiiBatterySectionBuilder.buildSectionCard(
                         context = context,
-                        iconType = iconType,
-                        styleId = style.id,
-                        isLightBg = uiState.previewLightBg
-                    )
+                        uiState = uiState,
+                        onToggleExpanded = onToggleDaviinciiiAccordion,
+                        onStyleSelected = { davStyle ->
+                            onStatusIconStyleSelected(HomeTab.BATERAI, davStyle)
+                        }
+                    ),
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(context, 10f) }
                 )
             }
-            card.addView(
-                iconBadge,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(context, 14f) }
-            )
+        }
 
-            // Kolom teks judul + deskripsi + badge ✓ AKTIF
-            val textCol = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
+        // Letakkan 9 kartu gaya tambahan (ID 6..14) langsung di bawah kartu Mint (5)
+        if (tab == HomeTab.BATERAI) {
+            for (extraStyle in StatusIconCatalog.EXTRA_BATTERY_STYLES) {
+                addStatusIconOptionCard(
+                    context = context,
+                    container = container,
+                    tab = HomeTab.BATERAI,
+                    iconType = StatusIconType.BATERAI,
+                    style = extraStyle,
+                    isSelected = (extraStyle.id == currentSelectedId),
+                    isLightBg = uiState.previewLightBg,
+                    previewLevel = 75,
+                    onStatusIconStyleSelected = onStatusIconStyleSelected
+                )
             }
-            textCol.addView(buildTitleBadgeRow(context, style.title, isSelected))
-            textCol.addView(TextView(context).apply {
-                text = style.desc
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTextColor(AppColors.TEXT_SECONDARY)
-                setPadding(0, dp(context, 2f), 0, 0)
-            })
+        }
+    }
 
-            card.addView(
-                textCol,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            )
+    private fun addStatusIconOptionCard(
+        context: Context,
+        container: LinearLayout,
+        tab: HomeTab,
+        iconType: StatusIconType,
+        style: StatusIconStyleInfo,
+        isSelected: Boolean,
+        isLightBg: Boolean,
+        previewLevel: Int,
+        onStatusIconStyleSelected: (HomeTab, StatusIconStyleInfo) -> Unit
+    ) {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(context, 58f)
+            background = AppColors.styleOptionCardBg(context, isSelected)
+            setPadding(dp(context, 16f), dp(context, 12f), dp(context, 16f), dp(context, 12f))
+            setOnClickListener { onStatusIconStyleSelected(tab, style) }
+        }
 
-            container.addView(
-                card,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(context, 10f) }
+        val iconBadge = LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            background = AppColors.previewBarBg(context, isLightBg = isLightBg, radiusDp = 10f)
+            setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
+            addView(
+                StatusIconPreviewView(
+                    context = context,
+                    iconType = iconType,
+                    styleId = style.id,
+                    isLightBg = isLightBg,
+                    previewLevel = previewLevel
+                )
             )
         }
+        card.addView(
+            iconBadge,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(context, 14f) }
+        )
+
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(buildTitleBadgeRow(context, style.title, isSelected))
+            addView(
+                TextView(context).apply {
+                    text = style.desc
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setTextColor(AppColors.TEXT_SECONDARY)
+                    setPadding(0, dp(context, 2f), 0, 0)
+                }
+            )
+        }
+        card.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        container.addView(
+            card,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 10f) }
+        )
     }
 
     private fun buildTitleBadgeRow(
