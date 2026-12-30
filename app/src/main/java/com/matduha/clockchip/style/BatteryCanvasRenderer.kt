@@ -56,6 +56,7 @@ class BatteryCanvasRenderer {
     private val boltPath = Path()
     private val daviinciiiRenderer = DaviinciiiBatteryRenderer()
     private val extraRenderer = ExtraBatteryRenderer()
+    private val extraDualClipRenderer = ExtraDualClipBatteryRenderer()
 
     // Ukuran teks berbasis dp (bukan sp) dan identik antara measureSize & draw
     private fun configurePercentTextPaint(context: Context) {
@@ -67,6 +68,9 @@ class BatteryCanvasRenderer {
     fun measureSize(context: Context, styleId: Int, state: BatteryRenderState): BatteryMeasuredSize {
         if (StatusIconCatalog.isDaviinciiiBatteryStyle(styleId)) {
             return daviinciiiRenderer.measureSize(context, styleId)
+        }
+        if (ExtraDualClipBatteryRenderer.isDualClipStyle(styleId)) {
+            return extraDualClipRenderer.measureSize(context, styleId, state)
         }
         if (StatusIconCatalog.isExtraBatteryStyle(styleId)) {
             return extraRenderer.measureSize(context, styleId, state)
@@ -101,6 +105,10 @@ class BatteryCanvasRenderer {
         if ((width <= 0f) || (height <= 0f)) return
         if (StatusIconCatalog.isDaviinciiiBatteryStyle(styleId)) {
             daviinciiiRenderer.draw(canvas, width, height, styleId, state)
+            return
+        }
+        if (ExtraDualClipBatteryRenderer.isDualClipStyle(styleId)) {
+            extraDualClipRenderer.draw(canvas, context, width, height, styleId, state)
             return
         }
         if (StatusIconCatalog.isExtraBatteryStyle(styleId)) {
